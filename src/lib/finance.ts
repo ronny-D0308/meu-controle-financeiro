@@ -14,6 +14,7 @@ export interface Entry {
   startMonth: string; // YYYY-MM
   installments?: number;
   paidBefore?: number;
+  endMonth?: string; // YYYY-MM (fixa encerrada)
 }
 export interface Data {
   entries: Entry[];
@@ -55,7 +56,7 @@ export function monthLabel(ym: string, short = false) {
 export const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 export const fmtDate = (s: string) => { const [y, m, d] = s.split("-"); return `${d}/${m}/${y}`; };
 
-function dueFor(ym: string, day: number) {
+export function dueFor(ym: string, day: number) {
   const [y, m] = ym.split("-").map(Number);
   const last = new Date(y ?? 2000, m ?? 1, 0).getDate();
   return `${ym}-${pad(Math.min(Math.max(day, 1), last))}`;
@@ -74,6 +75,7 @@ export function occurrencesFor(data: Data, ym: string): Occurrence[] {
     } else {
       const diff = monthDiff(e.startMonth, ym);
       if (diff < 0) continue;
+      if (e.freq === "fixa" && e.endMonth && ym > e.endMonth) continue;
       due = dueFor(ym, e.dueDay ?? 1);
       if (e.freq === "parcelada") {
         const total = e.installments ?? 1;
@@ -99,6 +101,31 @@ export function summary(data: Data, ym: string) {
 }
 
 export const isOverdue = (o: Occurrence, today = todayStr()) => !o.paid && o.due < today;
+
+export function parseMoney(s: string) {
+  const v = s.replace(/R\$|\s/g, "");
+  if (v.includes(",")) return Number(v.replace(/\./g, "").replace(",", "."));
+  // sem vírgula: "106.43" é decimal, "1.500" é milhar
+  return Number(/^\d+\.\d{1,2}$/.test(v) ? v : v.replace(/\./g, ""));
+}
+
+/** Despesas vencidas e não pagas de meses anteriores a `ym`. */
+export function overdueBefore(data: Data, ym: string, today = todayStr()) {
+  const first = data.entries.map((e) => e.startMonth).sort()[0];
+  const out: Occurrence[] = [];
+  for (let m = first; m && m < ym; m = addMonths(m, 1))
+    out.push(...occurrencesFor(data, m).filter((o) => o.entry.type === "despesa" && isOverdue(o, today)));
+  return out;
+}
+
+/** Ao mudar o valor de uma fixa em `ym`, mantém o valor antigo nos meses anteriores. */
+export function keepPastAmounts(data: Data, next: Entry, ym: string): Data {
+  const old = data.entries.find((e) => e.id === next.id);
+  if (old?.freq !== "fixa" || next.freq !== "fixa" || old.amount === next.amount) return data;
+  const overrides = { ...data.overrides };
+  for (let m = old.startMonth; m < ym; m = addMonths(m, 1)) overrides[`${old.id}|${m}`] ??= old.amount;
+  return { ...data, overrides };
+}
 
 // ---- store ----
 const KEY = "financas-v1";
@@ -137,7 +164,8 @@ export function useFinance() {
 
 export const actions = {
   setMonth(m: string) { month = m; emit(); },
-  upsert(e: Entry) {
+  upsert(e: Entry, fromMonth?: string) {
+    if (fromMonth) data = keepPastAmounts(data, e, fromMonth);
     const exists = data.entries.some((x) => x.id === e.id);
     save({ ...data, entries: exists ? data.entries.map((x) => (x.id === e.id ? e : x)) : [...data.entries, e] });
   },
@@ -152,5 +180,12 @@ export const actions = {
     save({ ...data, overrides });
   },
   exportJson() { return JSON.stringify(data, null, 2); },
-  importJson(text: string) { save(normalize(JSON.parse(text))); },
+  importJson(text: string) {
+    const next = normalize(JSON.parse(text));
+    const ok = next.entries.every((e) => e && typeof e.id === "string" && typeof e.description === "string" &&
+      Number.isFinite(e.amount) && /^\d{4}-\d{2}$/.test(e.startMonth) &&
+      ["receita", "despesa"].includes(e.type) && ["fixa", "variavel", "parcelada"].includes(e.freq));
+    if (!ok) throw new Error("Arquivo inválido");
+    save(next);
+  },
 };

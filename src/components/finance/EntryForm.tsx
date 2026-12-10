@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, addMonths, dueFor, parseMoney, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 const sel = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
-const parseMoney = (s: string) => Number(s.replace(/\./g, "").replace(",", "."));
 const toInput = (n: number) => n.toFixed(2).replace(".", ",");
 
 export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }: {
@@ -18,12 +17,13 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
     amount: entry ? toInput(entry.amount) : "",
     category: entry?.category ?? cats[0] ?? "Outros",
     freq: (entry?.freq ?? "variavel") as Freq,
-    date: entry?.date ?? `${month}-${String(new Date().getDate()).padStart(2, "0")}`,
+    date: entry?.date ?? dueFor(month, new Date().getDate()),
     dueDay: String(entry?.dueDay ?? 10),
-    startMonth: entry?.startMonth ?? month,
+    startMonth: entry?.freq === "parcelada" ? addMonths(entry.startMonth, entry.paidBefore ?? 0) : (entry?.startMonth ?? month),
+    endMonth: entry?.endMonth ?? "",
     installments: String(entry?.installments ?? 2),
     paidBefore: String(entry?.paidBefore ?? 0),
-    monthAmount: occurrence && entry?.freq === "fixa" ? toInput(occurrence.amount) : "",
+    monthAmount: occurrence && entry?.freq === "fixa" && occurrence.amount !== entry.amount ? toInput(occurrence.amount) : "",
   }));
   const [error, setError] = useState("");
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -44,12 +44,17 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
       base.dueDay = day;
       if (f.freq === "parcelada") {
         const n = Number(f.installments), p = Number(f.paidBefore);
-        if (!(n >= 1)) return setError("Nº de parcelas inválido.");
-        if (!(p >= 0 && p <= n)) return setError("Parcelas pagas inválidas.");
+        if (!(Number.isInteger(n) && n >= 1)) return setError("Nº de parcelas inválido.");
+        if (!(Number.isInteger(p) && p >= 0 && p <= n)) return setError("Parcelas pagas inválidas.");
         base.installments = n; base.paidBefore = p;
+        base.startMonth = addMonths(f.startMonth, -p);
       }
     }
-    actions.upsert(base);
+    if (f.freq === "fixa" && f.endMonth) {
+      if (f.endMonth < f.startMonth) return setError("O último mês não pode ser antes do inicial.");
+      base.endMonth = f.endMonth;
+    }
+    actions.upsert(base, occurrence?.ym);
     if (occurrence && entry?.freq === "fixa" && f.freq === "fixa") {
       const m = f.monthAmount.trim() ? parseMoney(f.monthAmount) : NaN;
       actions.setOverride(occurrence.key, m > 0 && m !== amount ? m : null);
@@ -79,8 +84,12 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1"><Label htmlFor="day">Dia do vencimento</Label><Input id="day" type="number" min={1} max={31} value={f.dueDay} onChange={set("dueDay")} /></div>
-              <div className="grid gap-1"><Label htmlFor="start">Mês inicial</Label><Input id="start" type="month" value={f.startMonth} onChange={set("startMonth")} /></div>
+              <div className="grid gap-1"><Label htmlFor="start">{f.freq === "parcelada" ? "Mês da próxima parcela" : "Mês inicial"}</Label><Input id="start" type="month" value={f.startMonth} onChange={set("startMonth")} /></div>
             </div>
+          )}
+          {f.freq === "fixa" && (
+            <div className="grid gap-1"><Label htmlFor="end">Último mês (opcional)</Label><Input id="end" type="month" value={f.endMonth} onChange={set("endMonth")} />
+              {entry && <p className="text-xs text-muted-foreground">Um novo valor vale do mês selecionado em diante.</p>}</div>
           )}
           {f.freq === "parcelada" && (
             <div className="grid grid-cols-2 gap-3">

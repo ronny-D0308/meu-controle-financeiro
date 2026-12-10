@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Bar, BarChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { addMonths, brl, fmtDate, isOverdue, monthLabel, summary, useFinance } from "@/lib/finance";
+import { actions, addMonths, brl, fmtDate, isOverdue, monthLabel, overdueBefore, todayStr, summary, useFinance } from "@/lib/finance";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
@@ -14,11 +14,13 @@ const tip = { contentStyle: { background: "var(--card)", border: "1px solid var(
 function Index() {
   const { data, month } = useFinance();
   const s = summary(data, month);
+  // pendências antigas só entram na visão do mês atual
+  const old = month === todayStr().slice(0, 7) ? overdueBefore(data, month) : [];
   const cards = [
     { label: "Receitas", value: s.receitas, cls: "text-income" },
     { label: "Despesas", value: s.despesas, cls: "text-destructive" },
     { label: "Saldo previsto", value: s.saldo, cls: s.saldo < 0 ? "text-destructive" : "text-foreground" },
-    { label: "Falta pagar", value: s.faltaPagar, cls: "text-primary" },
+    { label: "Falta pagar", value: s.faltaPagar + old.reduce((t, o) => t + o.amount, 0), cls: "text-primary" },
   ];
   const byCat = new Map<string, number>();
   for (const o of s.occ) if (o.entry.type === "despesa") byCat.set(o.entry.category, (byCat.get(o.entry.category) ?? 0) + o.amount);
@@ -28,7 +30,7 @@ function Index() {
     const x = summary(data, m);
     return { name: monthLabel(m, true), Receitas: x.receitas, Despesas: x.despesas };
   });
-  const upcoming = s.occ.filter((o) => o.entry.type === "despesa" && !o.paid).sort((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)) || a.due.localeCompare(b.due));
+  const upcoming = [...old, ...s.occ.filter((o) => o.entry.type === "despesa" && !o.paid)].sort((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)) || a.due.localeCompare(b.due));
   const empty = data.entries.length === 0;
 
   return (
@@ -73,7 +75,7 @@ function Index() {
       </div>
       <section className="rounded-2xl bg-card p-4">
         <h2 className="mb-3 font-semibold">Próximos vencimentos</h2>
-        {upcoming.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma despesa pendente neste mês.</p> : (
+        {upcoming.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma despesa pendente.</p> : (
           <ul className="divide-y divide-border">
             {upcoming.map((o) => {
               const late = isOverdue(o);
@@ -83,7 +85,10 @@ function Index() {
                     <div className="truncate">{o.entry.description}{o.label && <span className="ml-2 text-xs text-muted-foreground">{o.label}</span>}</div>
                     <div className={cn("text-xs", late ? "font-semibold text-destructive" : "text-muted-foreground")}>{late ? "Atrasada · " : "Vence "}{fmtDate(o.due)}</div>
                   </div>
-                  <div className="font-semibold text-destructive">{brl(o.amount)}</div>
+                  <div className="text-right">
+                    <div className="font-semibold text-destructive">{brl(o.amount)}</div>
+                    {o.ym < month && <button className="cursor-pointer text-xs text-primary underline" onClick={() => actions.togglePaid(o)}>Marcar como paga</button>}
+                  </div>
                 </li>
               );
             })}

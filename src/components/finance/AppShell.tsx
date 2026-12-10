@@ -22,6 +22,7 @@ function Backup() {
   };
   const importar = async (f: File) => {
     try {
+      if (!confirm("Importar vai substituir todos os dados atuais. Continuar?")) return;
       actions.importJson(await f.text());
       alert("Backup importado com sucesso.");
     } catch {
