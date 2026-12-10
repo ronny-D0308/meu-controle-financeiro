@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Finance app
+- Data lives only in localStorage via src/lib/finance.ts (useSyncExternalStore store); user asked for frontend-only, no Cloud/login.
+- Month occurrences are derived (occurrencesFor), never stored; per-month paid status and fixed-amount overrides are keyed `${id}|YYYY-MM`.
