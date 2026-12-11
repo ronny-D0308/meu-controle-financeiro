@@ -1,4 +1,7 @@
+import type { Session } from "@supabase/supabase-js";
 import { useSyncExternalStore } from "react";
+import { getSupabase } from "./supabase";
+import { fromRows, isEmptyPlan, planSync, toEntryRow, type EntryRow, type MonthRow, type SyncPlan } from "./sync";
 
 export type EntryType = "receita" | "despesa";
 export type Freq = "fixa" | "variavel" | "parcelada";
@@ -127,36 +130,186 @@ export function keepPastAmounts(data: Data, next: Entry, ym: string): Data {
   return { ...data, overrides };
 }
 
-// ---- store ----
-const KEY = "financas-v1";
-const empty: Data = { entries: [], paid: {}, overrides: {} };
-let data: Data = empty;
-let loaded = false;
-let month = "";
-const listeners = new Set<() => void>();
-let snap = { data, month };
+// ---- validação (backup JSON) ----
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const YM = /^\d{4}-(0[1-9]|1[0-2])$/;
+const YMD = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isInt = (v: unknown, min: number, max = Infinity) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const optional = (v: unknown, ok: (v: unknown) => boolean) => v === undefined || ok(v);
 
-function load() {
-  if (loaded || typeof window === "undefined") return false;
-  loaded = true;
-  try { const raw = localStorage.getItem(KEY); if (raw) data = normalize(JSON.parse(raw)); } catch { /* ignore */ }
-  month = ymOf(new Date());
-  snap = { data, month };
-  return true;
+export function validEntry(raw: unknown): raw is Entry {
+  if (!isObj(raw)) return false;
+  const e = raw as Partial<Record<keyof Entry, unknown>>;
+  return typeof e.id === "string" && UUID.test(e.id) &&
+    (e.type === "receita" || e.type === "despesa") &&
+    typeof e.description === "string" && e.description.length >= 1 && e.description.length <= 200 &&
+    typeof e.category === "string" && e.category.length >= 1 && e.category.length <= 50 &&
+    typeof e.amount === "number" && Number.isFinite(e.amount) && e.amount >= 0 &&
+    (e.freq === "fixa" || e.freq === "variavel" || e.freq === "parcelada") &&
+    typeof e.startMonth === "string" && YM.test(e.startMonth) &&
+    (e.freq !== "variavel" || (typeof e.date === "string" && YMD.test(e.date))) &&
+    optional(e.dueDay, (v) => isInt(v, 1, 31)) &&
+    optional(e.installments, (v) => isInt(v, 1)) &&
+    optional(e.paidBefore, (v) => isInt(v, 0)) &&
+    optional(e.endMonth, (v) => typeof v === "string" && YM.test(v));
 }
-function emit() { snap = { data, month }; listeners.forEach((l) => l()); }
-function save(next: Data) { data = next; localStorage.setItem(KEY, JSON.stringify(data)); emit(); }
 
 export function normalize(raw: unknown): Data {
-  const r = raw as Partial<Data>;
-  if (!r || !Array.isArray(r.entries)) throw new Error("Arquivo inválido");
-  return { entries: r.entries, paid: r.paid ?? {}, overrides: r.overrides ?? {} };
+  const fail = () => { throw new Error("Arquivo inválido"); };
+  if (!isObj(raw)) return fail();
+  const r = raw as { entries?: unknown; paid?: unknown; overrides?: unknown };
+  if (!Array.isArray(r.entries) || !r.entries.every(validEntry)) return fail();
+  const entries = r.entries as Entry[];
+  if (new Set(entries.map((e) => e.id)).size !== entries.length) return fail();
+  const paid = r.paid ?? {};
+  const overrides = r.overrides ?? {};
+  if (!isObj(paid) || !Object.values(paid).every((v) => typeof v === "boolean")) return fail();
+  if (!isObj(overrides) || !Object.values(overrides).every((v) => typeof v === "number" && Number.isFinite(v) && v > 0)) return fail();
+  return { entries, paid: paid as Data["paid"], overrides: overrides as Data["overrides"] };
 }
 
-const serverSnap = { data: empty, month: "" };
+// ---- store (Supabase) ----
+export type AuthStatus = "loading" | "signedOut" | "ready" | "unconfigured";
+const LEGACY_KEY = "financas-v1"; // dados da versão antiga, só no navegador
+const PAGE = 1000; // limite padrão de linhas por consulta do Supabase
+
+const empty: Data = { entries: [], paid: {}, overrides: {} };
+let data: Data = empty;
+let month = "";
+let status: AuthStatus = "loading";
+let userId: string | null = null;
+let userEmail = "";
+let error = "";
+let legacy: Data | null = null;
+let pending = 0;
+let queue: Promise<void> = Promise.resolve();
+let started = false;
+const listeners = new Set<() => void>();
+
+const makeSnap = () => ({ data, month, status, userEmail, error, legacy, syncing: pending > 0 });
+let snap = makeSnap();
+function emit() { snap = makeSnap(); listeners.forEach((l) => l()); }
+
+function db() {
+  const sb = getSupabase();
+  if (!sb) throw new Error("Supabase não configurado");
+  return sb;
+}
+
+async function fetchAll<T>(table: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data: page, error: err } = await db().from(table).select("*").order(table === "entries" ? "id" : "entry_id").range(from, from + PAGE - 1);
+    if (err) throw err;
+    rows.push(...(page as T[]));
+    if (page.length < PAGE) return rows;
+  }
+}
+
+async function refresh() {
+  try {
+    const [entryRows, monthRows] = await Promise.all([fetchAll<EntryRow>("entries"), fetchAll<MonthRow>("entry_months")]);
+    if (pending > 0) return; // uma gravação começou no meio: o próximo refresh acerta
+    data = fromRows(entryRows, monthRows);
+  } catch (err) {
+    console.error(err);
+    error = "Não foi possível carregar seus dados. Verifique a conexão e tente novamente.";
+  }
+  emit();
+}
+
+function readLegacy(): Data | null {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEY);
+    const d = raw ? normalize(JSON.parse(raw)) : null;
+    return d && d.entries.length ? d : null;
+  } catch { return null; }
+}
+/** Guarda os dados antigos com outro nome para não oferecer o envio de novo. */
+function archiveLegacy() {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEY);
+    if (raw) { localStorage.setItem(`${LEGACY_KEY}-migrado`, raw); localStorage.removeItem(LEGACY_KEY); }
+  } catch { /* ignore */ }
+  legacy = null;
+}
+
+async function onSession(session: Session | null) {
+  if (!session) {
+    userId = null; userEmail = ""; data = empty; status = "signedOut"; emit();
+    return;
+  }
+  userEmail = session.user.email ?? "";
+  if (session.user.id === userId) { emit(); return; } // só renovou o token
+  userId = session.user.id;
+  status = "loading"; emit();
+  await refresh();
+  legacy = readLegacy();
+  status = "ready"; emit();
+}
+
+function init() {
+  if (started || typeof window === "undefined") return false;
+  started = true;
+  month = ymOf(new Date());
+  const sb = getSupabase();
+  if (!sb) { status = "unconfigured"; return true; }
+  // não chamar o Supabase dentro do callback (pode travar): adia com setTimeout
+  sb.auth.onAuthStateChange((_event, session) => { setTimeout(() => void onSession(session), 0); });
+  // ao voltar para a aba, busca o que outras abas/aparelhos gravaram
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && status === "ready" && pending === 0) void refresh();
+  });
+  return true;
+}
+
+/** Enfileira uma gravação; se falhar, avisa e recarrega do servidor. */
+function enqueue(job: () => Promise<void>) {
+  pending++; emit();
+  let failed = false;
+  const run = queue.then(job).catch((err: unknown) => {
+    console.error(err);
+    failed = true;
+    error = "Não foi possível salvar a última alteração. Os dados foram recarregados do servidor.";
+    throw err;
+  }).finally(() => {
+    pending--;
+    if (failed && pending === 0) void refresh(); else emit();
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function applyPlan(p: SyncPlan) {
+  const sb = db();
+  const check = (r: { error: unknown }) => { if (r.error) throw r.error; };
+  if (p.deleteEntries.length) check(await sb.from("entries").delete().in("id", p.deleteEntries));
+  if (p.upsertEntries.length) check(await sb.from("entries").upsert(p.upsertEntries.map(toEntryRow)));
+  if (p.upsertMonths.length) check(await sb.from("entry_months").upsert(p.upsertMonths));
+  for (const m of p.deleteMonths) check(await sb.from("entry_months").delete().eq("entry_id", m.entry_id).eq("ym", m.ym));
+}
+
+/** Atualiza a tela na hora e grava a diferença no Supabase em segundo plano. */
+function commit(next: Data) {
+  const plan = planSync(data, next);
+  data = next;
+  if (isEmptyPlan(plan)) { emit(); return; }
+  void enqueue(() => applyPlan(plan)).catch(() => {});
+}
+
+async function replaceAll(next: Data) {
+  await enqueue(async () => {
+    const { error: err } = await db().rpc("import_backup", { payload: next });
+    if (err) throw err;
+  });
+  await refresh();
+}
+
+const serverSnap = makeSnap();
 export function useFinance() {
   return useSyncExternalStore(
-    (l) => { listeners.add(l); if (load()) emit(); return () => listeners.delete(l); },
+    (l) => { listeners.add(l); if (init()) emit(); return () => listeners.delete(l); },
     () => snap,
     () => serverSnap,
   );
@@ -165,27 +318,39 @@ export function useFinance() {
 export const actions = {
   setMonth(m: string) { month = m; emit(); },
   upsert(e: Entry, fromMonth?: string) {
-    if (fromMonth) data = keepPastAmounts(data, e, fromMonth);
-    const exists = data.entries.some((x) => x.id === e.id);
-    save({ ...data, entries: exists ? data.entries.map((x) => (x.id === e.id ? e : x)) : [...data.entries, e] });
+    const base = fromMonth ? keepPastAmounts(data, e, fromMonth) : data;
+    const exists = base.entries.some((x) => x.id === e.id);
+    commit({ ...base, entries: exists ? base.entries.map((x) => (x.id === e.id ? e : x)) : [...base.entries, e] });
   },
   remove(id: string) {
     const strip = <T,>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith(id + "|")));
-    save({ entries: data.entries.filter((x) => x.id !== id), paid: strip(data.paid), overrides: strip(data.overrides) });
+    commit({ entries: data.entries.filter((x) => x.id !== id), paid: strip(data.paid), overrides: strip(data.overrides) });
   },
-  togglePaid(o: Occurrence) { save({ ...data, paid: { ...data.paid, [o.key]: !o.paid } }); },
+  togglePaid(o: Occurrence) { commit({ ...data, paid: { ...data.paid, [o.key]: !o.paid } }); },
   setOverride(key: string, value: number | null) {
     const overrides = { ...data.overrides };
     if (value === null) delete overrides[key]; else overrides[key] = value;
-    save({ ...data, overrides });
+    commit({ ...data, overrides });
   },
   exportJson() { return JSON.stringify(data, null, 2); },
-  importJson(text: string) {
-    const next = normalize(JSON.parse(text));
-    const ok = next.entries.every((e) => e && typeof e.id === "string" && typeof e.description === "string" &&
-      Number.isFinite(e.amount) && /^\d{4}-\d{2}$/.test(e.startMonth) &&
-      ["receita", "despesa"].includes(e.type) && ["fixa", "variavel", "parcelada"].includes(e.freq));
-    if (!ok) throw new Error("Arquivo inválido");
-    save(next);
+  /** Substitui todos os dados da conta pelo backup. */
+  async importJson(text: string) {
+    await replaceAll(normalize(JSON.parse(text)));
   },
+  /** Envia os dados salvos no navegador pela versão antiga para a conta. */
+  async uploadLegacy() {
+    if (!legacy) return;
+    await replaceAll(legacy);
+    archiveLegacy(); emit();
+  },
+  dismissLegacy() { archiveLegacy(); emit(); },
+  dismissError() { error = ""; emit(); },
+  async signIn(email: string, password: string) {
+    const { error: err } = await db().auth.signInWithPassword({ email: email.trim(), password });
+    if (!err) return null;
+    if (err.message.toLowerCase().includes("invalid login")) return "E-mail ou senha incorretos.";
+    if (err.message.toLowerCase().includes("email not confirmed")) return "Confirme seu e-mail antes de entrar.";
+    return "Não foi possível entrar. Verifique a conexão e tente novamente.";
+  },
+  async signOut() { await queue; await db().auth.signOut(); },
 };

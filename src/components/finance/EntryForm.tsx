@@ -71,7 +71,7 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{entry ? "Editar" : "Nova"} {type === "despesa" ? "despesa" : "receita"}</DialogTitle></DialogHeader>
         <form onSubmit={submit} className="grid gap-3">
-          <div className="grid gap-1"><Label htmlFor="desc">Descrição</Label><Input id="desc" value={f.description} onChange={set("description")} /></div>
+          <div className="grid gap-1"><Label htmlFor="desc">Descrição</Label><Input id="desc" maxLength={200} value={f.description} onChange={set("description")} /></div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1"><Label htmlFor="val">Valor (R$)</Label><Input id="val" inputMode="decimal" placeholder="0,00" value={f.amount} onChange={set("amount")} /></div>
             <div className="grid gap-1"><Label htmlFor="cat">Categoria</Label>

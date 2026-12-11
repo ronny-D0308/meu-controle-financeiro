@@ -30,5 +30,6 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Finance app
-- Data lives only in localStorage via src/lib/finance.ts (useSyncExternalStore store); user asked for frontend-only, no Cloud/login.
+- Data lives in the user's own Supabase project (not Lovable Cloud), schema in database/schema.sql (run by hand in the SQL Editor). Email/password login via Supabase Auth; RLS on every table (user_id = auth.uid()). Client in src/lib/supabase.ts, store in src/lib/finance.ts (useSyncExternalStore, optimistic updates, diff synced by src/lib/sync.ts).
+- localStorage key `financas-v1` is only read once to offer migrating old data to the account.
 - Month occurrences are derived (occurrencesFor), never stored; per-month paid status and fixed-amount overrides are keyed `${id}|YYYY-MM`.
