@@ -200,7 +200,7 @@ function db() {
 async function fetchAll<T>(table: string): Promise<T[]> {
   const rows: T[] = [];
   for (let from = 0; ; from += PAGE) {
-    const { data: page, error: err } = await db().from(table).select("*").order(table === "entries" ? "id" : "entry_id").range(from, from + PAGE - 1);
+    const { data: page, error: err } = await db().from(table).select("*").order(table === "mf_entries" ? "id" : "entry_id").range(from, from + PAGE - 1);
     if (err) throw err;
     rows.push(...(page as T[]));
     if (page.length < PAGE) return rows;
@@ -209,7 +209,7 @@ async function fetchAll<T>(table: string): Promise<T[]> {
 
 async function refresh() {
   try {
-    const [entryRows, monthRows] = await Promise.all([fetchAll<EntryRow>("entries"), fetchAll<MonthRow>("entry_months")]);
+    const [entryRows, monthRows] = await Promise.all([fetchAll<EntryRow>("mf_entries"), fetchAll<MonthRow>("mf_entry_months")]);
     if (pending > 0) return; // uma gravação começou no meio: o próximo refresh acerta
     data = fromRows(entryRows, monthRows);
   } catch (err) {
@@ -284,10 +284,10 @@ function enqueue(job: () => Promise<void>) {
 async function applyPlan(p: SyncPlan) {
   const sb = db();
   const check = (r: { error: unknown }) => { if (r.error) throw r.error; };
-  if (p.deleteEntries.length) check(await sb.from("entries").delete().in("id", p.deleteEntries));
-  if (p.upsertEntries.length) check(await sb.from("entries").upsert(p.upsertEntries.map(toEntryRow)));
-  if (p.upsertMonths.length) check(await sb.from("entry_months").upsert(p.upsertMonths));
-  for (const m of p.deleteMonths) check(await sb.from("entry_months").delete().eq("entry_id", m.entry_id).eq("ym", m.ym));
+  if (p.deleteEntries.length) check(await sb.from("mf_entries").delete().in("id", p.deleteEntries));
+  if (p.upsertEntries.length) check(await sb.from("mf_entries").upsert(p.upsertEntries.map(toEntryRow)));
+  if (p.upsertMonths.length) check(await sb.from("mf_entry_months").upsert(p.upsertMonths));
+  for (const m of p.deleteMonths) check(await sb.from("mf_entry_months").delete().eq("entry_id", m.entry_id).eq("ym", m.ym));
 }
 
 /** Atualiza a tela na hora e grava a diferença no Supabase em segundo plano. */
@@ -300,7 +300,7 @@ function commit(next: Data) {
 
 async function replaceAll(next: Data) {
   await enqueue(async () => {
-    const { error: err } = await db().rpc("import_backup", { payload: next });
+    const { error: err } = await db().rpc("mf_import_backup", { payload: next });
     if (err) throw err;
   });
   await refresh();

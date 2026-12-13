@@ -1,11 +1,12 @@
 -- Minhas Finanças — schema do Supabase
 -- Rode este arquivo inteiro no Supabase: SQL Editor > New query > colar > Run.
 -- Pode ser executado mais de uma vez sem perder dados.
+-- Banco criado antes do prefixo mf_? Rode database/rename_mf.sql em vez deste.
 
 -- ---------------------------------------------------------------------------
 -- Lançamentos (receitas e despesas)
 -- ---------------------------------------------------------------------------
-create table if not exists public.entries (
+create table if not exists public.mf_entries (
   id           uuid primary key default gen_random_uuid(),
   user_id      uuid not null default auth.uid() references auth.users (id) on delete cascade,
   type         text not null check (type in ('receita', 'despesa')),
@@ -21,16 +22,16 @@ create table if not exists public.entries (
   end_month    text check (end_month ~ '^\d{4}-(0[1-9]|1[0-2])$'), -- fixa encerrada
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
-  constraint entries_variavel_tem_data check (freq <> 'variavel' or date is not null),
-  constraint entries_id_user_unique unique (id, user_id)
+  constraint mf_entries_variavel_tem_data check (freq <> 'variavel' or date is not null),
+  constraint mf_entries_id_user_unique unique (id, user_id)
 );
-create index if not exists entries_user_id_idx on public.entries (user_id);
+create index if not exists mf_entries_user_id_idx on public.mf_entries (user_id);
 
 -- ---------------------------------------------------------------------------
 -- Dados por mês de cada lançamento: status pago/recebido e valor ajustado
 -- (equivale às chaves `${id}|YYYY-MM` do app)
 -- ---------------------------------------------------------------------------
-create table if not exists public.entry_months (
+create table if not exists public.mf_entry_months (
   entry_id uuid not null,
   user_id  uuid not null default auth.uid() references auth.users (id) on delete cascade,
   ym       text not null check (ym ~ '^\d{4}-(0[1-9]|1[0-2])$'),
@@ -38,42 +39,42 @@ create table if not exists public.entry_months (
   amount   numeric(12, 2) check (amount > 0),         -- null = valor padrão
   primary key (entry_id, ym),
   -- garante que o mês pertence a um lançamento do mesmo usuário
-  foreign key (entry_id, user_id) references public.entries (id, user_id) on delete cascade
+  foreign key (entry_id, user_id) references public.mf_entries (id, user_id) on delete cascade
 );
-create index if not exists entry_months_user_id_idx on public.entry_months (user_id);
+create index if not exists mf_entry_months_user_id_idx on public.mf_entry_months (user_id);
 
 -- ---------------------------------------------------------------------------
 -- updated_at automático
 -- ---------------------------------------------------------------------------
-create or replace function public.set_updated_at() returns trigger
+create or replace function public.mf_set_updated_at() returns trigger
 language plpgsql set search_path = '' as $$
 begin
   new.updated_at := now();
   return new;
 end $$;
 
-drop trigger if exists entries_updated_at on public.entries;
-create trigger entries_updated_at before update on public.entries
-  for each row execute function public.set_updated_at();
+drop trigger if exists mf_entries_updated_at on public.mf_entries;
+create trigger mf_entries_updated_at before update on public.mf_entries
+  for each row execute function public.mf_set_updated_at();
 
 -- ---------------------------------------------------------------------------
 -- RLS: cada usuário só enxerga e altera os próprios dados
 -- ---------------------------------------------------------------------------
-alter table public.entries      enable row level security;
-alter table public.entry_months enable row level security;
+alter table public.mf_entries      enable row level security;
+alter table public.mf_entry_months enable row level security;
 
 -- visitantes sem login não têm acesso algum
-revoke all on public.entries, public.entry_months from anon;
-grant select, insert, update, delete on public.entries, public.entry_months to authenticated;
+revoke all on public.mf_entries, public.mf_entry_months from anon;
+grant select, insert, update, delete on public.mf_entries, public.mf_entry_months to authenticated;
 
-drop policy if exists "entries: dono" on public.entries;
-create policy "entries: dono" on public.entries
+drop policy if exists "mf_entries: dono" on public.mf_entries;
+create policy "mf_entries: dono" on public.mf_entries
   for all to authenticated
   using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
 
-drop policy if exists "entry_months: dono" on public.entry_months;
-create policy "entry_months: dono" on public.entry_months
+drop policy if exists "mf_entry_months: dono" on public.mf_entry_months;
+create policy "mf_entry_months: dono" on public.mf_entry_months
   for all to authenticated
   using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
@@ -82,7 +83,7 @@ create policy "entry_months: dono" on public.entry_months
 -- Importar backup: substitui todos os dados do usuário em uma única transação.
 -- security invoker => roda com as permissões (e a RLS) de quem chamou.
 -- ---------------------------------------------------------------------------
-create or replace function public.import_backup(payload jsonb) returns void
+create or replace function public.mf_import_backup(payload jsonb) returns void
 language plpgsql security invoker set search_path = '' as $$
 declare
   uid uuid := auth.uid();
@@ -91,9 +92,9 @@ begin
     raise exception 'não autenticado';
   end if;
 
-  delete from public.entries where user_id = uid;
+  delete from public.mf_entries where user_id = uid;
 
-  insert into public.entries (id, user_id, type, description, amount, category, freq, date,
+  insert into public.mf_entries (id, user_id, type, description, amount, category, freq, date,
                               due_day, start_month, installments, paid_before, end_month)
   select (e ->> 'id')::uuid, uid, e ->> 'type', e ->> 'description', (e ->> 'amount')::numeric,
          e ->> 'category', e ->> 'freq', (e ->> 'date')::date, (e ->> 'dueDay')::smallint,
@@ -101,7 +102,7 @@ begin
          e ->> 'endMonth'
   from jsonb_array_elements(coalesce(payload -> 'entries', '[]'::jsonb)) as e;
 
-  insert into public.entry_months (entry_id, user_id, ym, paid, amount)
+  insert into public.mf_entry_months (entry_id, user_id, ym, paid, amount)
   select split_part(k.key, '|', 1)::uuid, uid, split_part(k.key, '|', 2), p.paid, o.amount
   from (
     select key from jsonb_object_keys(coalesce(payload -> 'paid', '{}'::jsonb)) as key
@@ -111,9 +112,9 @@ begin
   left join lateral (select (payload -> 'paid' ->> k.key)::boolean as paid) as p on true
   left join lateral (select (payload -> 'overrides' ->> k.key)::numeric as amount) as o on true
   -- ignora chaves de lançamentos que não estão no backup
-  where exists (select 1 from public.entries x
+  where exists (select 1 from public.mf_entries x
                 where x.user_id = uid and x.id::text = split_part(k.key, '|', 1));
 end $$;
 
-revoke all on function public.import_backup(jsonb) from public, anon;
-grant execute on function public.import_backup(jsonb) to authenticated;
+revoke all on function public.mf_import_backup(jsonb) from public, anon;
+grant execute on function public.mf_import_backup(jsonb) to authenticated;

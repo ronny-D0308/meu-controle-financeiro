@@ -1,6 +1,6 @@
 import type { Data, Entry } from "./finance";
 
-/** Linha da tabela public.entries. */
+/** Linha da tabela public.mf_entries. */
 export interface EntryRow {
   id: string;
   type: Entry["type"];
@@ -15,7 +15,7 @@ export interface EntryRow {
   paid_before: number | null;
   end_month: string | null;
 }
-/** Linha da tabela public.entry_months (status e valor ajustado de um mês). */
+/** Linha da tabela public.mf_entry_months (status e valor ajustado de um mês). */
 export interface MonthRow {
   entry_id: string;
   ym: string;
