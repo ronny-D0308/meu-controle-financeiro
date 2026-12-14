@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, addMonths, dueFor, parseMoney, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, addMonths, dueFor, monthLabel, parseMoney, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -50,6 +50,7 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
         base.startMonth = addMonths(f.startMonth, -p);
       }
     }
+    if (entry?.sortOrder !== undefined) base.sortOrder = entry.sortOrder;
     if (f.freq === "fixa" && f.endMonth) {
       if (f.endMonth < f.startMonth) return setError("O último mês não pode ser antes do inicial.");
       base.endMonth = f.endMonth;
@@ -89,7 +90,7 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
           )}
           {f.freq === "fixa" && (
             <div className="grid gap-1"><Label htmlFor="end">Último mês (opcional)</Label><Input id="end" type="month" value={f.endMonth} onChange={set("endMonth")} />
-              {entry && <p className="text-xs text-muted-foreground">Um novo valor vale do mês selecionado em diante.</p>}</div>
+              </div>
           )}
           {f.freq === "parcelada" && (
             <div className="grid grid-cols-2 gap-3">
@@ -101,6 +102,9 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
             <div className="grid gap-1 rounded-lg bg-secondary p-3"><Label htmlFor="ma">Valor só neste mês (opcional)</Label>
               <Input id="ma" inputMode="decimal" placeholder="Igual ao valor padrão" value={f.monthAmount} onChange={set("monthAmount")} />
               <p className="text-xs text-muted-foreground">Altera apenas este mês; os outros meses continuam com o valor padrão.</p></div>
+          )}
+          {entry && occurrence && f.freq !== "variavel" && f.freq === entry.freq && (
+            <p className="text-xs text-muted-foreground">Um novo valor vale a partir de {monthLabel(occurrence.ym)}; os meses anteriores mantêm o valor antigo.</p>
           )}
           {error && <p className="text-sm text-destructive">{error}</p>}
           <Button type="submit">Salvar</Button>

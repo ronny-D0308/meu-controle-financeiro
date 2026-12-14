@@ -18,6 +18,7 @@ export interface Entry {
   installments?: number;
   paidBefore?: number;
   endMonth?: string; // YYYY-MM (fixa encerrada)
+  sortOrder?: number; // posição escolhida no ranking de contas
 }
 export interface Data {
   entries: Entry[];
@@ -88,7 +89,8 @@ export function occurrencesFor(data: Data, ym: string): Occurrence[] {
         preset = n <= (e.paidBefore ?? 0);
       }
     }
-    const amount = e.freq === "fixa" ? (data.overrides[key] ?? e.amount) : e.amount;
+    // REGRAS.md #1: fixas e parceladas guardam o valor antigo dos meses anteriores à edição
+    const amount = e.freq === "variavel" ? e.amount : (data.overrides[key] ?? e.amount);
     out.push({ entry: e, ym, amount, due, label, key, paid: data.paid[key] ?? preset });
   }
   return out.sort((a, b) => a.due.localeCompare(b.due));
@@ -101,6 +103,35 @@ export function summary(data: Data, ym: string) {
   const receitas = sum("receita");
   const despesas = sum("despesa");
   return { occ, receitas, despesas, saldo: receitas - despesas, faltaPagar: sum("despesa", (o) => !o.paid) };
+}
+
+export interface RankRow {
+  occurrence: Occurrence;
+  /** Saldo depois de deduzir esta conta e as anteriores do ranking. */
+  balance: number;
+  /** Fração da receita do mês consumida pela conta (null sem receita). */
+  share: number | null;
+}
+
+/**
+ * Ranking das despesas do mês, conta a conta, com saldo acumulado. Ordem: pendentes antes das
+ * pagas; dentro de cada grupo, posição escolhida pelo usuário (sortOrder) e, sem ela, maior → menor valor.
+ * começa na receita do mês e deduz cada conta em sequência.
+ */
+export function expenseRanking(occ: Occurrence[], receitas: number): RankRow[] {
+  const cents = (v: number) => Math.round(v * 100) / 100;
+  let balance = receitas;
+  return occ
+    .filter((o) => o.entry.type === "despesa")
+    .sort((a, b) =>
+      Number(a.paid) - Number(b.paid) ||
+      (a.entry.sortOrder ?? Infinity) - (b.entry.sortOrder ?? Infinity) ||
+      b.amount - a.amount ||
+      a.entry.description.localeCompare(b.entry.description, "pt-BR"))
+    .map((occurrence) => {
+      balance = cents(balance - occurrence.amount);
+      return { occurrence, balance, share: receitas > 0 ? occurrence.amount / receitas : null };
+    });
 }
 
 export const isOverdue = (o: Occurrence, today = todayStr()) => !o.paid && o.due < today;
@@ -121,10 +152,13 @@ export function overdueBefore(data: Data, ym: string, today = todayStr()) {
   return out;
 }
 
-/** Ao mudar o valor de uma fixa em `ym`, mantém o valor antigo nos meses anteriores. */
+/**
+ * REGRAS.md #1 — valores editados não alteram o histórico: ao mudar o valor de uma fixa ou
+ * parcelada a partir de `ym`, os meses anteriores ficam com o valor antigo.
+ */
 export function keepPastAmounts(data: Data, next: Entry, ym: string): Data {
   const old = data.entries.find((e) => e.id === next.id);
-  if (old?.freq !== "fixa" || next.freq !== "fixa" || old.amount === next.amount) return data;
+  if (!old || old.freq === "variavel" || next.freq !== old.freq || old.amount === next.amount) return data;
   const overrides = { ...data.overrides };
   for (let m = old.startMonth; m < ym; m = addMonths(m, 1)) overrides[`${old.id}|${m}`] ??= old.amount;
   return { ...data, overrides };
@@ -152,7 +186,8 @@ export function validEntry(raw: unknown): raw is Entry {
     optional(e.dueDay, (v) => isInt(v, 1, 31)) &&
     optional(e.installments, (v) => isInt(v, 1)) &&
     optional(e.paidBefore, (v) => isInt(v, 0)) &&
-    optional(e.endMonth, (v) => typeof v === "string" && YM.test(v));
+    optional(e.endMonth, (v) => typeof v === "string" && YM.test(v)) &&
+    optional(e.sortOrder, (v) => isInt(v, 0));
 }
 
 export function normalize(raw: unknown): Data {
@@ -344,6 +379,29 @@ export const actions = {
     archiveLegacy(); emit();
   },
   dismissLegacy() { archiveLegacy(); emit(); },
+  /** Grava a ordem escolhida no ranking: cada id recebe a posição em que aparece na lista. */
+  reorder(ids: string[]) {
+    const pos = new Map(ids.map((id, i) => [id, i]));
+    commit({
+      ...data,
+      entries: data.entries.map((e) => {
+        const p = pos.get(e.id);
+        return p === undefined || e.sortOrder === p ? e : { ...e, sortOrder: p };
+      }),
+    });
+  },
+  /** Volta as contas informadas para a ordem automática (por valor). */
+  clearOrder(ids: string[]) {
+    const set = new Set(ids);
+    commit({
+      ...data,
+      entries: data.entries.map((e) => {
+        if (!set.has(e.id) || e.sortOrder === undefined) return e;
+        const { sortOrder: _, ...rest } = e;
+        return rest;
+      }),
+    });
+  },
   dismissError() { error = ""; emit(); },
   async signIn(email: string, password: string) {
     const { error: err } = await db().auth.signInWithPassword({ email: email.trim(), password });

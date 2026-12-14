@@ -51,6 +51,7 @@ describe("validação de backup", () => {
     ["ids duplicados", { entries: [entry(), entry()] }],
     ["paid não booleano", { entries: [entry()], paid: { [`${A}|2026-01`]: "sim" } }],
     ["override inválido", { entries: [entry()], overrides: { [`${A}|2026-01`]: "x" } }],
+    ["ordem negativa", { entries: [entry({ sortOrder: -1 })] }],
     ["sem entries", {}],
   ])("rejeita %s", (_, raw) => {
     expect(() => normalize(raw)).toThrow("Arquivo inválido");
@@ -59,7 +60,7 @@ describe("validação de backup", () => {
 
 describe("conversão para o banco", () => {
   it("ida e volta preserva o lançamento e os dados por mês", () => {
-    const e = entry({ endMonth: "2026-06" });
+    const e = entry({ endMonth: "2026-06", sortOrder: 2 });
     const row = toEntryRow(e);
     expect(row).toMatchObject({
       due_day: 10,

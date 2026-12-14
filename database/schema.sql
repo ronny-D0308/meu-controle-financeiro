@@ -20,12 +20,15 @@ create table if not exists public.mf_entries (
   installments integer check (installments >= 1),
   paid_before  integer check (paid_before >= 0),
   end_month    text check (end_month ~ '^\d{4}-(0[1-9]|1[0-2])$'), -- fixa encerrada
+  sort_order   integer check (sort_order >= 0),          -- posição escolhida no ranking
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   constraint mf_entries_variavel_tem_data check (freq <> 'variavel' or date is not null),
   constraint mf_entries_id_user_unique unique (id, user_id)
 );
 create index if not exists mf_entries_user_id_idx on public.mf_entries (user_id);
+-- bancos criados antes da coluna de ordem
+alter table public.mf_entries add column if not exists sort_order integer check (sort_order >= 0);
 
 -- ---------------------------------------------------------------------------
 -- Dados por mês de cada lançamento: status pago/recebido e valor ajustado
@@ -95,11 +98,11 @@ begin
   delete from public.mf_entries where user_id = uid;
 
   insert into public.mf_entries (id, user_id, type, description, amount, category, freq, date,
-                              due_day, start_month, installments, paid_before, end_month)
+                              due_day, start_month, installments, paid_before, end_month, sort_order)
   select (e ->> 'id')::uuid, uid, e ->> 'type', e ->> 'description', (e ->> 'amount')::numeric,
          e ->> 'category', e ->> 'freq', (e ->> 'date')::date, (e ->> 'dueDay')::smallint,
          e ->> 'startMonth', (e ->> 'installments')::integer, (e ->> 'paidBefore')::integer,
-         e ->> 'endMonth'
+         e ->> 'endMonth', (e ->> 'sortOrder')::integer
   from jsonb_array_elements(coalesce(payload -> 'entries', '[]'::jsonb)) as e;
 
   insert into public.mf_entry_months (entry_id, user_id, ym, paid, amount)

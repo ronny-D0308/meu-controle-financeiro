@@ -14,6 +14,7 @@ export interface EntryRow {
   installments: number | null;
   paid_before: number | null;
   end_month: string | null;
+  sort_order: number | null;
 }
 /** Linha da tabela public.mf_entry_months (status e valor ajustado de um mês). */
 export interface MonthRow {
@@ -36,6 +37,7 @@ export const toEntryRow = (e: Entry): EntryRow => ({
   installments: e.installments ?? null,
   paid_before: e.paidBefore ?? null,
   end_month: e.endMonth ?? null,
+  sort_order: e.sortOrder ?? null,
 });
 
 export function fromRows(entryRows: EntryRow[], monthRows: MonthRow[]): Data {
@@ -54,6 +56,7 @@ export function fromRows(entryRows: EntryRow[], monthRows: MonthRow[]): Data {
     if (r.installments !== null) e.installments = r.installments;
     if (r.paid_before !== null) e.paidBefore = r.paid_before;
     if (r.end_month !== null) e.endMonth = r.end_month;
+    if (r.sort_order !== null) e.sortOrder = r.sort_order;
     return e;
   });
   const paid: Data["paid"] = {};

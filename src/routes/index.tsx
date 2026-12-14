@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Bar, BarChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { actions, addMonths, brl, fmtDate, isOverdue, monthLabel, overdueBefore, todayStr, summary, useFinance } from "@/lib/finance";
 import { cn } from "@/lib/utils";
+import { ExpenseRanking } from "@/components/finance/ExpenseRanking";
 
 export const Route = createFileRoute("/")({
   head: () => ({ meta: [{ title: "Início · Minhas Finanças" }, { name: "description", content: "Resumo do mês: receitas, despesas, saldo e próximos vencimentos." }, { property: "og:title", content: "Início · Minhas Finanças" }, { property: "og:description", content: "Resumo do mês: receitas, despesas, saldo e próximos vencimentos." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
@@ -73,6 +74,7 @@ function Index() {
           </ResponsiveContainer>
         </section>
       </div>
+      <ExpenseRanking occ={s.occ} receitas={s.receitas} month={month} />
       <section className="rounded-2xl bg-card p-4">
         <h2 className="mb-3 font-semibold">Próximos vencimentos</h2>
         {upcoming.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma despesa pendente.</p> : (

@@ -47,4 +47,15 @@ describe("correções", () => {
     expect(occurrencesFor(next, "2026-02")[0]?.amount).toBe(100);
     expect(occurrencesFor(next, "2026-03")[0]?.amount).toBe(200);
   });
+  it("regra #1: novo valor de parcelada não altera parcelas passadas", () => {
+    const old = base({ freq: "parcelada", installments: 6 });
+    const data = keepPastAmounts(d([old]), { ...old, amount: 80 }, "2026-04");
+    const next = { ...data, entries: [{ ...old, amount: 80 }] };
+    expect(["2026-01", "2026-03", "2026-04", "2026-06"].map((m) => occurrencesFor(next, m)[0]?.amount)).toEqual([100, 100, 80, 80]);
+  });
+  it("regra #1: variável não gera histórico", () => {
+    const old = base({ freq: "variavel", date: "2026-02-10" });
+    const data = d([old]);
+    expect(keepPastAmounts(data, { ...old, amount: 50 }, "2026-02")).toBe(data);
+  });
 });
