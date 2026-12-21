@@ -44,7 +44,8 @@ describe("validação de backup", () => {
       { entries: [entry({ freq: "parcelada", installments: "abc" as never })] },
     ],
     ["dia inválido", { entries: [entry({ dueDay: 40 })] }],
-    ["variável sem data", { entries: [entry({ freq: "variavel" })] }],
+    ["avulsa sem data", { entries: [entry({ freq: "variavel" })] }],
+    ["observação longa demais", { entries: [entry({ note: "x".repeat(501) })] }],
     ["mês malformado", { entries: [entry({ startMonth: "2026-13" })] }],
     ["valor negativo", { entries: [entry({ amount: -5 })] }],
     ["descrição vazia", { entries: [entry({ description: "" })] }],
@@ -60,7 +61,7 @@ describe("validação de backup", () => {
 
 describe("conversão para o banco", () => {
   it("ida e volta preserva o lançamento e os dados por mês", () => {
-    const e = entry({ endMonth: "2026-06", sortOrder: 2 });
+    const e = entry({ endMonth: "2026-06", sortOrder: 2, note: "obs" });
     const row = toEntryRow(e);
     expect(row).toMatchObject({
       due_day: 10,
@@ -68,6 +69,7 @@ describe("conversão para o banco", () => {
       end_month: "2026-06",
       date: null,
       installments: null,
+      note: "obs",
     });
     const back = fromRows(
       [{ ...row, amount: "100.00" }],
@@ -80,6 +82,7 @@ describe("conversão para o banco", () => {
       entries: [e],
       paid: { [`${A}|2026-02`]: true },
       overrides: { [`${A}|2026-03`]: 150.5 },
+      closed: {},
     });
   });
 });

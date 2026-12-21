@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expenseRanking, occurrencesFor, type Data, type Entry } from "@/lib/finance";
+import { expenseRanking, occurrencesFor, type Data, type Entry, type RankRow } from "@/lib/finance";
 
 let n = 0;
 const e = (
@@ -13,10 +13,16 @@ const e = (
   description,
   amount,
   category,
-  freq: "variavel",
-  date: "2026-12-05",
+  freq: "fixa",
+  dueDay: 5,
   startMonth: "2026-12",
 });
+const avulsa = (description: string, amount: number, day = 5): Entry => ({
+  ...e("despesa", description, amount),
+  freq: "variavel",
+  date: `2026-12-${String(day).padStart(2, "0")}`,
+});
+const name = (r: RankRow) => (r.kind === "conta" ? r.occurrence.entry.description : "avulsas");
 const occ = (entries: Entry[]) =>
   occurrencesFor({ entries, paid: {}, overrides: {} } as Data, "2026-12");
 
@@ -32,9 +38,7 @@ describe("ranking de contas", () => {
       ]),
       3000,
     );
-    expect(
-      rows.map((r) => [r.occurrence.entry.description, r.occurrence.amount, r.balance]),
-    ).toEqual([
+    expect(rows.map((r) => [name(r), r.amount, r.balance])).toEqual([
       ["Aluguel", 500, 2500],
       ["Feira", 300, 2200],
       ["Luz", 300, 1900],
@@ -60,7 +64,7 @@ describe("ranking de contas", () => {
       ]),
       3000,
     );
-    expect(rows.map((r) => [r.occurrence.entry.description, r.balance])).toEqual([
+    expect(rows.map((r) => [name(r), r.balance])).toEqual([
       ["Internet", 2900],
       ["Aluguel", 2400],
       ["Luz", 2000],
@@ -80,11 +84,60 @@ describe("ranking de contas", () => {
       ),
       1000,
     );
-    expect(rows.map((r) => [r.occurrence.entry.description, r.occurrence.paid, r.balance])).toEqual(
-      [
-        ["Feira", false, 700],
-        ["Aluguel", true, 200],
-      ],
+    expect(rows.map((r) => [name(r), r.paid, r.balance])).toEqual([
+      ["Feira", false, 700],
+      ["Aluguel", true, 200],
+    ]);
+  });
+  it("regra #4: despesas avulsas viram uma linha só, descontada de uma vez", () => {
+    const rows = expenseRanking(
+      occ([
+        e("despesa", "Aluguel", 500),
+        avulsa("Gasolina", 150, 20),
+        avulsa("Pão", 12.5, 3),
+        e("despesa", "Internet", 100),
+      ]),
+      1000,
     );
+    expect(rows.map((r) => [name(r), r.amount, r.balance])).toEqual([
+      ["Aluguel", 500, 500],
+      ["avulsas", 162.5, 337.5],
+      ["Internet", 100, 237.5],
+    ]);
+    const grupo = rows[1];
+    expect(grupo?.kind === "avulsas" && grupo.items.map((o) => o.entry.description)).toEqual([
+      "Pão",
+      "Gasolina",
+    ]);
+  });
+  it("regra #4: avulsas ficam depois das contas ordenadas e só vão ao fim quando todas pagas", () => {
+    const pao = avulsa("Pão", 10);
+    const agua = avulsa("Água", 15);
+    const data = (paid: Record<string, boolean>): Data => ({
+      entries: [{ ...e("despesa", "Luz", 5), sortOrder: 0 }, pao, agua, e("despesa", "Feira", 300)],
+      paid,
+      overrides: {},
+    });
+    const pend = expenseRanking(
+      occurrencesFor(data({ [`${pao.id}|2026-12`]: true }), "2026-12"),
+      1000,
+    );
+    expect(pend.map((r) => [name(r), r.paid])).toEqual([
+      ["Luz", false],
+      ["Feira", false],
+      ["avulsas", false],
+    ]);
+    const pagas = expenseRanking(
+      occurrencesFor(
+        data({ [`${pao.id}|2026-12`]: true, [`${agua.id}|2026-12`]: true }),
+        "2026-12",
+      ),
+      1000,
+    );
+    expect(pagas.map((r) => [name(r), r.paid])).toEqual([
+      ["Luz", false],
+      ["Feira", false],
+      ["avulsas", true],
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, addMonths, dueFor, monthLabel, parseMoney, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, actions, addMonths, dueFor, isClosed, NOTE_MAX, monthLabel, parseMoney, useFinance, type Entry, type EntryType, type Freq, type Occurrence } from "@/lib/finance";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ const toInput = (n: number) => n.toFixed(2).replace(".", ",");
 export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }: {
   type: EntryType; month: string; entry?: Entry; occurrence?: Occurrence; open: boolean; onOpenChange: (o: boolean) => void;
 }) {
+  const { data } = useFinance();
   const cats = type === "despesa" ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
   const [f, setF] = useState(() => ({
     description: entry?.description ?? "",
@@ -23,8 +24,11 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
     endMonth: entry?.endMonth ?? "",
     installments: String(entry?.installments ?? 2),
     paidBefore: String(entry?.paidBefore ?? 0),
+    note: entry?.note ?? "",
     monthAmount: occurrence && entry?.freq === "fixa" && occurrence.amount !== entry.amount ? toInput(occurrence.amount) : "",
   }));
+  // avulsa nova já nasce paga: é um gasto que já aconteceu (REGRAS.md #4)
+  const [paidNow, setPaidNow] = useState(true);
   const [error, setError] = useState("");
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
@@ -37,6 +41,8 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
     if (f.freq === "variavel") {
       if (!f.date) return setError("Informe a data.");
       base.date = f.date; base.startMonth = f.date.slice(0, 7);
+      const note = f.note.trim();
+      if (note) base.note = note; // observação só existe em avulsas (REGRAS.md #4)
     } else {
       const day = Number(f.dueDay);
       if (!(day >= 1 && day <= 31)) return setError("Dia do vencimento entre 1 e 31.");
@@ -55,7 +61,15 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
       if (f.endMonth < f.startMonth) return setError("O último mês não pode ser antes do inicial.");
       base.endMonth = f.endMonth;
     }
-    actions.upsert(base, occurrence?.ym);
+    // REGRAS.md #3: nada novo entra em mês fechado (avulsa com data nele, ou fixa/parcelada nova
+    // começando nele). Editar uma fixa/parcelada em andamento é livre: os meses fechados guardam cópia.
+    const target = f.freq === "variavel" ? f.date.slice(0, 7) : entry ? null : f.startMonth;
+    if (target && isClosed(data, target)) return setError(`${monthLabel(target)} está fechado: escolha outro mês.`);
+    if (!entry && base.freq === "variavel" && paidNow) {
+      actions.addEntries([base], { [`${base.id}|${base.startMonth}`]: true });
+    } else {
+      actions.upsert(base, occurrence?.ym);
+    }
     if (occurrence && entry?.freq === "fixa" && f.freq === "fixa") {
       const m = f.monthAmount.trim() ? parseMoney(f.monthAmount) : NaN;
       actions.setOverride(occurrence.key, m > 0 && m !== amount ? m : null);
@@ -64,8 +78,8 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
   };
 
   const freqs: [Freq, string][] = type === "despesa"
-    ? [["fixa", "Fixa"], ["variavel", "Variável"], ["parcelada", "Parcelada"]]
-    : [["fixa", "Fixa"], ["variavel", "Variável"]];
+    ? [["fixa", "Fixa"], ["variavel", "Avulsa"], ["parcelada", "Parcelada"]]
+    : [["fixa", "Fixa"], ["variavel", "Avulsa"]];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -81,7 +95,15 @@ export function EntryForm({ type, month, entry, occurrence, open, onOpenChange }
           <div className="grid gap-1"><Label htmlFor="freq">Frequência</Label>
             <select id="freq" className={sel} value={f.freq} onChange={set("freq")}>{freqs.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
           {f.freq === "variavel" ? (
-            <div className="grid gap-1"><Label htmlFor="date">Data</Label><Input id="date" type="date" lang="pt-BR" value={f.date} onChange={set("date")} /></div>
+            <div className="grid gap-1"><Label htmlFor="date">Data</Label><Input id="date" type="date" lang="pt-BR" value={f.date} onChange={set("date")} />
+              {!entry && (
+                <label className="mt-1 flex items-center gap-2 text-sm">
+                  <input type="checkbox" className="size-4 accent-primary" checked={paidNow} onChange={(e) => setPaidNow(e.target.checked)} />
+                  {type === "despesa" ? "Já paguei" : "Já recebi"}
+                </label>
+              )}
+              <Label htmlFor="note" className="mt-2">Observação (opcional)</Label>
+              <textarea id="note" rows={2} maxLength={NOTE_MAX} placeholder="Ex.: posto da esquina, abasteci para a viagem" className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground" value={f.note} onChange={set("note")} /></div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1"><Label htmlFor="day">Dia do vencimento</Label><Input id="day" type="number" min={1} max={31} value={f.dueDay} onChange={set("dueDay")} /></div>

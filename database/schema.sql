@@ -21,6 +21,7 @@ create table if not exists public.mf_entries (
   paid_before  integer check (paid_before >= 0),
   end_month    text check (end_month ~ '^\d{4}-(0[1-9]|1[0-2])$'), -- fixa encerrada
   sort_order   integer check (sort_order >= 0),          -- posição escolhida no ranking
+  note         text check (char_length(note) <= 500),    -- observação (avulsa)
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   constraint mf_entries_variavel_tem_data check (freq <> 'variavel' or date is not null),
@@ -29,6 +30,8 @@ create table if not exists public.mf_entries (
 create index if not exists mf_entries_user_id_idx on public.mf_entries (user_id);
 -- bancos criados antes da coluna de ordem
 alter table public.mf_entries add column if not exists sort_order integer check (sort_order >= 0);
+-- bancos criados antes da observação das avulsas (REGRAS.md #4)
+alter table public.mf_entries add column if not exists note text check (char_length(note) <= 500);
 
 -- ---------------------------------------------------------------------------
 -- Dados por mês de cada lançamento: status pago/recebido e valor ajustado
@@ -45,6 +48,18 @@ create table if not exists public.mf_entry_months (
   foreign key (entry_id, user_id) references public.mf_entries (id, user_id) on delete cascade
 );
 create index if not exists mf_entry_months_user_id_idx on public.mf_entry_months (user_id);
+
+-- ---------------------------------------------------------------------------
+-- Meses fechados (REGRAS.md #3): cópia congelada dos lançamentos do mês
+-- ---------------------------------------------------------------------------
+create table if not exists public.mf_closed_months (
+  user_id        uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  ym             text not null check (ym ~ '^\d{4}-(0[1-9]|1[0-2])$'),
+  closed_at      timestamptz not null default now(),
+  items          jsonb not null default '[]'::jsonb check (jsonb_typeof(items) = 'array'),
+  carry_entry_id uuid, -- lançamento "Saldo do mês anterior" criado no mês seguinte
+  primary key (user_id, ym)
+);
 
 -- ---------------------------------------------------------------------------
 -- updated_at automático
@@ -65,10 +80,11 @@ create trigger mf_entries_updated_at before update on public.mf_entries
 -- ---------------------------------------------------------------------------
 alter table public.mf_entries      enable row level security;
 alter table public.mf_entry_months enable row level security;
+alter table public.mf_closed_months enable row level security;
 
 -- visitantes sem login não têm acesso algum
-revoke all on public.mf_entries, public.mf_entry_months from anon;
-grant select, insert, update, delete on public.mf_entries, public.mf_entry_months to authenticated;
+revoke all on public.mf_entries, public.mf_entry_months, public.mf_closed_months from anon;
+grant select, insert, update, delete on public.mf_entries, public.mf_entry_months, public.mf_closed_months to authenticated;
 
 drop policy if exists "mf_entries: dono" on public.mf_entries;
 create policy "mf_entries: dono" on public.mf_entries
@@ -78,6 +94,12 @@ create policy "mf_entries: dono" on public.mf_entries
 
 drop policy if exists "mf_entry_months: dono" on public.mf_entry_months;
 create policy "mf_entry_months: dono" on public.mf_entry_months
+  for all to authenticated
+  using (user_id = (select auth.uid()))
+  with check (user_id = (select auth.uid()));
+
+drop policy if exists "mf_closed_months: dono" on public.mf_closed_months;
+create policy "mf_closed_months: dono" on public.mf_closed_months
   for all to authenticated
   using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
@@ -98,11 +120,11 @@ begin
   delete from public.mf_entries where user_id = uid;
 
   insert into public.mf_entries (id, user_id, type, description, amount, category, freq, date,
-                              due_day, start_month, installments, paid_before, end_month, sort_order)
+                              due_day, start_month, installments, paid_before, end_month, sort_order, note)
   select (e ->> 'id')::uuid, uid, e ->> 'type', e ->> 'description', (e ->> 'amount')::numeric,
          e ->> 'category', e ->> 'freq', (e ->> 'date')::date, (e ->> 'dueDay')::smallint,
          e ->> 'startMonth', (e ->> 'installments')::integer, (e ->> 'paidBefore')::integer,
-         e ->> 'endMonth', (e ->> 'sortOrder')::integer
+         e ->> 'endMonth', (e ->> 'sortOrder')::integer, nullif(e ->> 'note', '')
   from jsonb_array_elements(coalesce(payload -> 'entries', '[]'::jsonb)) as e;
 
   insert into public.mf_entry_months (entry_id, user_id, ym, paid, amount)
@@ -117,6 +139,13 @@ begin
   -- ignora chaves de lançamentos que não estão no backup
   where exists (select 1 from public.mf_entries x
                 where x.user_id = uid and x.id::text = split_part(k.key, '|', 1));
+
+  delete from public.mf_closed_months where user_id = uid;
+
+  insert into public.mf_closed_months (ym, user_id, closed_at, items, carry_entry_id)
+  select c.key, uid, (c.value ->> 'closedAt')::timestamptz, coalesce(c.value -> 'items', '[]'::jsonb),
+         (c.value ->> 'carryEntryId')::uuid
+  from jsonb_each(coalesce(payload -> 'closed', '{}'::jsonb)) as c;
 end $$;
 
 revoke all on function public.mf_import_backup(jsonb) from public, anon;
